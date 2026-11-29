@@ -252,6 +252,7 @@ class StepperResonanceTester:
         self.test_limits = None
         self.shaper_state = []
         self.test_damping = None
+        self.disabled_vfa_damping = None
         self.alternative = config.getboolean('alternative', False)
         # Get the range of velocity, amp and phase for curve and mesh test
         self.move_accel = config.getfloat('move_accel', 5000.0, minval=2000.0, maxval=10000.0)
@@ -351,6 +352,12 @@ class StepperResonanceTester:
         self.gcode.register_command("ZMOD_CALIBRATE_VFA",
                                     self.cmd_ZMOD_CALIBRATE_VFA,
                                     desc="Calibrate both VFA motors safely")
+        self.gcode.register_command("DISABLE_VFA_SETTINGS",
+                                    partial(self.set_vfa_settings, False),
+                                    desc="Temporarily disable VFA compensation")
+        self.gcode.register_command("ENABLE_VFA_SETTINGS",
+                                    partial(self.set_vfa_settings, True),
+                                    desc="Restore VFA compensation")
         self.gcode.register_command("VFA_GRAPH", self.cmd_VFA_GRAPH,
                                     desc="Measure VFA with and without compensation")
         self.gcode.register_command("STEPPER_RESONANCE_MESH_TEST",
@@ -373,7 +380,48 @@ class StepperResonanceTester:
     def connect(self):
         pass
 
+    def set_vfa_settings(self, enable, gcmd):
+        printer = self.printer
+        now = printer.get_reactor().monotonic()
+        stats = printer.lookup_object('print_stats', None)
+        pause = printer.lookup_object('pause_resume', None)
+        idle = printer.lookup_object('idle_timeout', None)
+        if ((stats is not None and stats.get_status(now)['state'] in ('printing', 'paused'))
+                or (pause is not None and pause.get_status(now)['is_paused'])
+                or (idle is not None and idle.get_status(now)['state'] == 'Printing')):
+            raise gcmd.error("VFA settings cannot be changed during printing or pause")
+        if enable == (self.disabled_vfa_damping is None):
+            gcmd.respond_info("VFA compensation already %s" %
+                              ("enabled" if enable else "disabled"))
+            return
+        motors = [printer.lookup_object('mclib stepper_' + axis)
+                  for axis in ('x', 'y')]
+        printer.lookup_object('toolhead').wait_moves()
+        previous = [dict(motor.current_damping) for motor in motors]
+        target = self.disabled_vfa_damping if enable else [
+            {tdx: (0, values[1], values[2]) for tdx, values in damping.items()}
+            for damping in previous]
+        try:
+            for motor, damping in zip(motors, target):
+                for tdx, values in damping.items():
+                    motor.set_resonance_damping(tdx, *values)
+        except Exception:
+            if not printer.is_shutdown():
+                try:
+                    for motor, damping in zip(motors, previous):
+                        for tdx, values in damping.items():
+                            motor.set_resonance_damping(tdx, *values)
+                except Exception:
+                    logging.exception("Failed to restore VFA damping")
+                    printer.invoke_shutdown("Failed to restore VFA damping")
+            raise
+        self.disabled_vfa_damping = None if enable else previous
+        gcmd.respond_info("VFA compensation %s" %
+                          ("enabled" if enable else "disabled"))
+
     def run_test(self, handler, gcmd):
+        if self.disabled_vfa_damping is not None:
+            raise gcmd.error("Run ENABLE_VFA_SETTINGS before VFA calibration")
         self.test_damping = None
         try:
             handler(gcmd)
@@ -1637,6 +1685,8 @@ class StepperResonanceTester:
         self.apply_calibration(tdx, amp, phases[0], phases[1], pending)
 
     def cmd_ZMOD_CALIBRATE_VFA(self, gcmd):
+        if self.disabled_vfa_damping is not None:
+            raise gcmd.error("Run ENABLE_VFA_SETTINGS before VFA calibration")
         from . import vfa_graph
         printer = self.printer
         ru = self.vfa_ru = vfa_graph.is_russian(printer)
