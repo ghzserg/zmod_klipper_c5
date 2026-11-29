@@ -120,6 +120,10 @@ class MCLIB:
 
     cmd_MCLIB_SET_RESONANCE_DAMP_help = "Sets the stepper resonance damp paramters in mclib"
     def cmd_MCLIB_SET_RESONANCE_DAMP(self, gcmd):
+        tester = self.printer.lookup_object('stepper_resonance_tester', None)
+        if (self.name in ('stepper_x', 'stepper_y') and tester is not None
+                and tester.disabled_vfa_damping is not None):
+            raise gcmd.error("Run ENABLE_VFA_SETTINGS before changing VFA settings")
         if self.name == 'extruder':
             raise gcmd.error("Extruder don't support resonance damping")
         tdx = gcmd.get_int('TDX', 1, minval=1, maxval=4) # 1, 2, 4
