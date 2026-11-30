@@ -164,6 +164,7 @@ def measure(tester, gcmd):
     now = reactor.monotonic()
     toolhead = printer.lookup_object('toolhead')
     status = toolhead.get_status(now)
+    user_accel = toolhead.user_max_accel
     stats = printer.lookup_object('print_stats', None)
     pause = printer.lookup_object('pause_resume', None)
     if (stats is None or stats.get_status(now)['state'] in ('printing', 'paused')
@@ -222,18 +223,34 @@ def measure(tester, gcmd):
                     axis_shaper.n, axis_shaper.A, axis_shaper.T = values
                     axis_shaper.saved = saved
                 if not printer.is_shutdown():
-                    input_shaper._update_input_shaping()
+                    try:
+                        input_shaper._update_input_shaping()
+                    except Exception:
+                        logging.exception("VFA: failed to restore input shaper")
+                        printer.invoke_shutdown("Failed to restore input shaper")
+                        raise
     finally:
         try:
             if selected and not printer.is_shutdown():
                 current = toolhead.get_status(reactor.monotonic())
-                if all(a in current['homed_axes'] for a in 'xyz'):
+                if (all(a in current['homed_axes'] for a in 'xyz')
+                        and color._get_active_extruder(gcmd) == t):
                     tester.gcode.run_script_from_command("_T_OUT NO_Z=0\nM400")
+                else:
+                    raise gcmd.error("VFA: невозможно безопасно вернуть инструмент" if ru else
+                                     "VFA: cannot safely return tool")
+                if color._get_active_extruder(gcmd) != -1:
+                    raise gcmd.error("VFA: инструмент не возвращён" if ru else
+                                     "VFA: tool was not returned")
         finally:
             toolhead.set_max_velocities(None, status['max_accel'], None,
                                         status['minimum_cruise_ratio'])
+            toolhead.user_max_accel = user_accel
             if not absolute and not printer.is_shutdown():
                 tester.gcode.run_script_from_command("G91")
+    if printer.is_shutdown():
+        raise gcmd.error("VFA: аварийная остановка принтера" if ru else
+                         "VFA: printer shutdown")
     render(tester, gcmd, folder, names, ru)
 
 
@@ -386,7 +403,12 @@ def measure_selected(tester, gcmd, t, axis, speeds, repeat, adaptive,
                 try:
                     toolhead.wait_moves()
                 finally:
-                    restore_damping(motors, previous)
+                    if not printer.is_shutdown():
+                        try:
+                            restore_damping(motors, previous)
+                        except Exception:
+                            printer.invoke_shutdown("Failed to restore VFA damping")
+                            raise
         finally:
             toolhead.set_max_velocities(None, status['max_accel'], None,
                                         status['minimum_cruise_ratio'])
