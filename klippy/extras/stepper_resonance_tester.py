@@ -428,16 +428,21 @@ class StepperResonanceTester:
         except Exception:
             if self.test_damping is not None and not self.printer.is_shutdown():
                 motor, previous = self.test_damping
+                restore_failed = False
                 for tdx, values in previous.items():
                     try:
                         motor.set_resonance_damping(tdx, *values)
                     except Exception:
                         logging.exception("Failed to restore resonance damping")
+                        restore_failed = True
+                if restore_failed:
+                    self.printer.invoke_shutdown("Failed to restore resonance damping")
             if self.test_limits is not None:
                 try:
                     self.end_test(gcmd)
                 except Exception:
                     logging.exception("Failed to restore resonance test settings")
+                    self.printer.invoke_shutdown("Failed to restore resonance test settings")
             raise
         finally:
             self.test_damping = None
@@ -588,6 +593,10 @@ class StepperResonanceTester:
                 shaper.saved = saved
             if self.shaper_state and not self.printer.is_shutdown():
                 self.printer.lookup_object('input_shaper')._update_input_shaping()
+        except Exception:
+            logging.exception("Failed to restore input shaper")
+            self.printer.invoke_shutdown("Failed to restore input shaper")
+            raise
         finally:
             toolhead.set_max_velocities(None, accel, None, cruise_ratio)
             toolhead.user_max_accel = user_accel
@@ -1776,12 +1785,16 @@ class StepperResonanceTester:
             self.commit_damping(pending)
         except Exception:
             if not printer.is_shutdown():
+                restore_failed = False
                 for motor, damping in zip(motors, previous):
                     for tdx, values in damping.items():
                         try:
                             motor.set_resonance_damping(tdx, *values)
                         except Exception:
                             logging.exception("Failed to restore VFA damping")
+                            restore_failed = True
+                if restore_failed:
+                    printer.invoke_shutdown("Failed to restore VFA damping")
             raise
 
         # Диагностика выполняется после возврата инструмента и фиксации
