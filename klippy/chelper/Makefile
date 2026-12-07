@@ -1,4 +1,4 @@
-#CC = arm-buildroot-linux-gnueabihf-gcc
+CC = /home/zserg/SDK/c5pro/bin/mips-linux-gnu-gcc
 CFLAGS = -Wall -g -O2 -shared -fPIC -flto -fwhole-program -fno-use-linker-plugin
 LDFLAGS = -shared
 
