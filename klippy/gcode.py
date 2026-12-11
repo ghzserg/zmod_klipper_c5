@@ -263,7 +263,13 @@ class GCodeDispatch:
                              % (gcmd.get_commandline(),))
         eargs = m.group('args')
         try:
-            eparams = [earg.split('=', 1) for earg in shlex.split(eargs)]
+            # Ускоряем разбор длинных параметров без кавычек.
+            if len(eargs) > 8 * 1024 and not any(
+                    c in eargs for c in "\"'\\"):
+                args = re.findall(r'[^ \t\r\n]+', eargs)
+            else:
+                args = shlex.split(eargs)
+            eparams = [earg.split('=', 1) for earg in args]
             eparams = { k.upper(): v for k, v in eparams }
             gcmd._params.clear()
             gcmd._params.update(eparams)
