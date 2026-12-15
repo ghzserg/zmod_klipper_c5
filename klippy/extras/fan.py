@@ -3,6 +3,7 @@
 # Copyright (C) 2016-2020  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
+from collections import deque
 from . import pulse_counter, output_pin
 
 FAN_MIN_TIME = 0.100
@@ -13,6 +14,9 @@ class Fan:
         self.last_fan_value = 0.
         self.last_command_value = 0.
         self.last_fan_time = 0.
+        self.command_queue = deque()
+        self.command_toolhead = None
+        self.command_generation = 0
         # Read config
         self.max_power = config.getfloat('max_power', 1., above=0., maxval=1.)
         self.kick_start_time = config.getfloat('kick_start_time', 0.1,
@@ -53,7 +57,6 @@ class Fan:
     def set_speed(self, print_time, value):
         value = self._normalize_speed(value)
         if value == self.last_fan_value:
-            self.last_command_value = value
             return
         mcu = self.mcu_fan.get_mcu()
         if not mcu.is_fileoutput():
@@ -74,16 +77,49 @@ class Fan:
         self.mcu_fan.set_pwm(print_time, value)
         self.last_fan_time = print_time
         self.last_fan_value = value
-        self.last_command_value = value
-    def set_speed_from_command(self, value):
-        value = self._normalize_speed(value)
-        if value == self.last_command_value:
+    def _queue_speed(self, print_time, value, generation):
+        if generation != self.command_generation:
             return
-        self.last_command_value = value
-        toolhead = self.printer.lookup_object('toolhead')
-        toolhead.register_lookahead_callback((lambda pt:
-                                              self.set_speed(pt, value)))
+        queue = self.command_queue
+        if queue and queue[-1][0] == print_time:
+            queue[-1] = (print_time, value)
+        else:
+            queue.append((print_time, value))
+        self.command_toolhead.note_mcu_movequeue_activity(print_time)
+    def _flush_speed(self, flush_time):
+        # Объединяем запросы до отправки PWM, сохраняя порядок движений.
+        queue = self.command_queue
+        mcu = self.get_mcu()
+        min_time = 0.
+        if not mcu.is_fileoutput():
+            eventtime = self.printer.get_reactor().monotonic()
+            min_time = mcu.estimated_print_time(eventtime) + FAN_MIN_TIME
+        while queue:
+            next_time = max(queue[0][0], self.last_fan_time + FAN_MIN_TIME,
+                            min_time)
+            if next_time > flush_time:
+                self.command_toolhead.note_mcu_movequeue_activity(next_time)
+                return
+            while len(queue) > 1 and queue[1][0] <= next_time:
+                queue.popleft()
+            _, value = queue.popleft()
+            self.set_speed(next_time, value)
+        self.command_toolhead.note_mcu_movequeue_activity(self.last_fan_time)
+    def set_speed_from_command(self, value):
+        normalized = self._normalize_speed(value)
+        if normalized == self.last_command_value:
+            return
+        self.last_command_value = normalized
+        if self.command_toolhead is None:
+            self.command_toolhead = self.printer.lookup_object('toolhead')
+            self.command_toolhead.register_flush_callback(self._flush_speed)
+        generation = self.command_generation
+        self.command_toolhead.register_lookahead_callback(
+            lambda pt: self._queue_speed(pt, value, generation))
     def _handle_request_restart(self, print_time):
+        self.command_generation += 1
+        self.command_queue.clear()
+        self.last_command_value = 0.
         self.set_speed(print_time, 0.)
 
     def get_status(self, eventtime):
