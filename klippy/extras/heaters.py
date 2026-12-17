@@ -385,9 +385,11 @@ class PrinterHeaters:
         reactor = self.printer.get_reactor()
         eventtime = reactor.monotonic()
         while not self.printer.is_shutdown() and heater.check_busy(eventtime):
+            gcode.check_cancel()
             print_time = toolhead.get_last_move_time()
             gcode.respond_raw(self._get_temp(eventtime))
             eventtime = reactor.pause(eventtime + 1.)
+        gcode.check_cancel()
     
     def _check_heater_queue(self, eventtime):
         # Check active heaters
@@ -442,12 +444,16 @@ class PrinterHeaters:
                     # exact (heater, temp) tuple would be brittle after target
                     # updates.
                     self._upsert_pending_heater(heater_name, temp)
+                    gcode = self.printer.lookup_object('gcode')
                     while heater_name not in self.active_heating_extruders:
+                        gcode.check_cancel()
                         self.reactor.pause(self.reactor.monotonic() + 0.2)
 
                     while heater_name in self.active_heating_extruders:
+                        gcode.check_cancel()
                         self._wait_for_temperature(self.heaters[heater_name])
                         self.reactor.pause(self.reactor.monotonic() + 0.2)
+                    gcode.check_cancel()
                 else:
                     # Non-blocking - update the existing entry for this heater
                     # instead of appending a duplicate, so stale entries do
@@ -489,7 +495,9 @@ class PrinterHeaters:
         toolhead = self.printer.lookup_object("toolhead")
         reactor = self.printer.get_reactor()
         eventtime = reactor.monotonic()
+        gcode = self.printer.lookup_object('gcode')
         while not self.printer.is_shutdown():
+            gcode.check_cancel()
             temp, target = sensor.get_temp(eventtime)
             if temp >= min_temp and temp <= max_temp:
                 return

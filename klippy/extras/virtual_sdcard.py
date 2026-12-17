@@ -1050,6 +1050,9 @@ class VirtualSD:
                         if chamber_target is not None:
                             self.chamber_heat = chamber_target > 0.0
                     except self.gcode.error as e:
+                        # CANCEL_PRINT выполнится после выхода из обработчика SD.
+                        if self.gcode.cancel_requested:
+                            break
                         error_message = str(e)
                         try:
                             self.gcode.run_script(
@@ -1079,7 +1082,8 @@ class VirtualSD:
                     return self.reactor.NEVER
                 lines = []
                 partial_input = b""
-        if pending_feedrate is not None and self.gcode_move is not None:
+        if (pending_feedrate is not None and self.gcode_move is not None
+                and not self.gcode.cancel_requested):
             try:
                 with gcode_mutex:
                     self.gcode_move.fast_G1(f=pending_feedrate)
