@@ -97,6 +97,8 @@ class SerialReader:
         if identify_data is None:
             logging.info("%sTimeout on connect", self.warn_prefix)
             self.disconnect()
+            # Дождаться завершения identify перед новой попыткой.
+            completion.wait()
             return False
         msgparser = msgproto.MessageParser(warn_prefix=self.warn_prefix)
         msgparser.process_identify(identify_data)
@@ -255,7 +257,7 @@ class SerialReader:
         self.ffi_lib.serialqueue_send(self.serialqueue, cmd_queue,
                                       cmd, len(cmd), minclock, reqclock, 0)
     def raw_send_wait_ack(self, cmd, minclock, reqclock, cmd_queue):
-        if not self.can_wait_acks:
+        if not self.can_wait_acks or self.serialqueue is None:
             self._error("No communication with MCU")
         self.last_notify_id += 1
         nid = self.last_notify_id
